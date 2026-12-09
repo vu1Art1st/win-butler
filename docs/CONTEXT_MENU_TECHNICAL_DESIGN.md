@@ -896,3 +896,85 @@ UI 状态由应用层对象拥有。扫描结果、选择、筛选和历史不�
 3. 实现注册表事务、快照、回滚和撤销
 4. 实现传统 shell 与 ShellEx 的启用和禁用
 5. 扩展文件类型、ProgID、新建、发送到、打开方式和 WinX 场景
+
+## 24. 第 2 期实现状态（2026-11-27）
+
+### 24.1 只读契约
+
+- `MenuItem` 已扩展为归一化快照，包含友好名称及来源、图标位置/来源/缓存 PNG、命令或处理程序、注册视图、适用对象、扩展类型、菜单类别、启用状态与证据、支持状态与说明、原始注册值和诊断。
+- `MenuScene` 已覆盖文件、所有文件系统对象、文件夹、文件夹背景、驱动器、文件夹对象、桌面背景、文件类型、ProgID、新建、发送到、打开方式、WinX 和 IE。
+- `ShellCapabilities` 与 `ScanResult::featureMatrix` 明确区分本期实现、部分实现、后续期、系统/API 不支持和不适用能力。
+- 扫描在后台线程完成；UI 只消费不可变快照。图标缓存写入 `%LOCALAPPDATA%\WinButler\cache\icons`，WindowsApps 执行别名不直接加载，改用安全通用图标。
+- `SubCommands` 和 `ExtendedSubCommandsKey` 的真实注册层级写入 `parentStableId`、`submenuSource`、`menuDepth` 和 `hasSubmenu`，UI 默认折叠子菜单。
+- 页面按现代/经典菜单分组显示为菜单树，不再以注册表技术列平铺；未解析的资源项进入可折叠技术分组。
+- `menu_preview.h/.cpp` 提供显式的 Shell API 实际菜单预览：通过 `IContextMenu::QueryContextMenu` 枚举真实 HMENU、子菜单、禁用项和分隔符。该动作只在用户确认后后台执行，不执行菜单命令；第三方扩展可能触发异常，因此使用 SEH 边界并将失败作为可见错误。
+- 文件场景的实际 Shell 菜单目标使用真实 `.exe`，不再创建临时 `.txt`；UI Automation 现代菜单捕获作为显式入口，等待用户在 Explorer 打开菜单后读取可见项。
+- 图标缓存不再把 `Program Files\WindowsApps` 误判为执行别名；只有 `%LOCALAPPDATA%\Microsoft\WindowsApps` 会被排除，缓存键带版本并分别使用包 Logo、DLL 或注册图标。
+- UI 主字体在运行时查找已安装的 MesloLGM Nerd Font，CJK 使用系统回退；EUI-NEO 文本渲染通过构建期兼容补丁切换到 FreeType normal hinting。
+
+### 24.2 写入事务
+
+`src/shell/include/winbutler/shell/operations.h` 和 `src/shell/src/operations.cpp` 提供：
+
+- `PrepareContextMenuChange`：白名单校验、当前值读取、变更计划、权限/影响/恢复说明。
+- `ApplyContextMenuChange`：先写 `.wbcm` 注册表树快照，再提交、回读验证；失败自动恢复原树。
+- `RestoreContextMenuBackup`：恢复前比较目标树当前哈希，检测外部变化后拒绝覆盖。
+- `ExportContextMenuBackup`：导出当前目标的注册表树快照。
+- `OpenRegistryLocation` / `OpenItemFileLocation`：文件位置通过 Shell API 定位；Regedit 无文档化路径参数，本期复制精确路径并打开编辑器。
+
+写入目标仅限：
+
+- 当前用户 `Software\Classes` 下允许的 `shell` 和 `shellex\ContextMenuHandlers` 路径。
+- `HKCU\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked`。
+- WinButler 自建项使用 `WinButler.<timestamp>` 名称和 `WinButlerManaged=1` 标记。
+
+Shell 命令项启停使用 `LegacyDisable`；Shell 扩展和 Packaged COM 启停使用 HKCU Blocked。Packaged COM 的可逆写入不等于现代菜单实际生效，条目状态保持 `Unknown`，直到资源管理器可见性得到验证。
+
+### 24.3 本机验证
+
+本机结果和截图记录见 [`M2_TECHNICAL_VALIDATION.md`](M2_TECHNICAL_VALIDATION.md)。本期没有新增端到端、浏览器或虚拟机测试目录。
+
+## 25. Pulse 对比后的优化方向（2026-11-29）
+
+Pulse 专项对比、能力矩阵和分阶段方案见 [`REFERENCE_ANALYSIS_CONTEXT_MENU_PULSE.md`](REFERENCE_ANALYSIS_CONTEXT_MENU_PULSE.md)。本模块的吸收原则如下：
+
+- 保持 Win-Butler 的 Shell DTO、现代/经典分类、Packaged COM 未知状态和事务安全边界，不复制 Pulse 的自有 Fluent 菜单宿主。
+- 设置页优先采用概览、场景导航、状态筛选、预览/详情分栏和待应用栏，使用户按对象场景管理，而不是按注册表路径管理。
+- 增加按场景切分的只读扫描快照缓存，缓存键包含注册表、包身份和扫描器版本指纹；缓存只用于首屏和增量显示，不能替代显式刷新。
+- 将单项写入升级为批次计划、统一备份、回读验证、会话内撤销和审计记录；HKLM 在提权代理完成前继续只读。
+- 真实菜单预览继续由 Shell API 和 UI Automation 提供；预览结果只作为可见性证据，不执行菜单命令，不把观察结果写成永久系统状态。
+- 慢扩展排行只在真实菜单宿主能够按 CLSID 计时时提供；管理页扫描耗时不得冒充菜单弹出性能。
+
+## 26. Pulse 补强阶段 A/B 实现（2026-11-29）
+
+### 26.1 只读工作台
+
+- 上下文菜单页默认打开“概览”，统计总项数、禁用、条件可见、未知、HKCU 可写、需管理员、只读和诊断数量，全部来自当前真实快照。
+- 左侧场景导航按“基本对象”和“专门菜单”分组，显示每个场景的真实计数；窄窗口隐藏独立场景栏并继续使用工具栏下拉。
+- 状态筛选提供全部、启用、禁用、条件可见、未知、需管理员和只读七类，并显示基于当前场景、类别和搜索词的计数。筛选不会把缓存或演示数据当作当前结果。
+- 列表行同时显示友好名称、类型/类别/注册视图/权限摘要和状态；右侧面板提供“快照预览”和“详情”两个标签。快照预览只渲染扫描结果，不执行菜单命令，真实 Shell 菜单整合仍属于后续阶段。
+- 底部待应用栏在有待应用更改或可撤销批次时固定显示，不随主列表滚动。
+
+### 26.2 快照缓存
+
+`snapshot_cache.h/.cpp` 提供窄范围只读缓存：
+
+- 缓存文件为 `%LOCALAPPDATA%\WinButler\cache\context-menu\snapshot-v1.bin`，保存归一化 `ScanResult`、格式版本、扫描器版本、注册表/包注册指纹和保存时间。
+- 保存使用临时文件加 `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)` 原子替换；加载限制文件大小、条目数、诊断数和字符串长度。
+- 指纹覆盖 HKCU/HKLM 的右键菜单 Classes 根、Shell Extensions Blocked/Approved、FileExts 和 PackagedCom 注册，并在后台计算；指纹不一致时缓存只用于明确标记的首屏快照，不参与写入，随后被完整扫描结果替换。
+- 启动时先应用缓存快照，再执行后台完整扫描；显式刷新先删除缓存，避免旧快照在失败后继续伪装成当前结果。
+
+### 26.3 批次应用与会话撤销
+
+`operations.h/.cpp` 在现有单项事务上增加：
+
+- `ApplyContextMenuChangeBatch` 按计划逐项提交，复用每项的 `.wbcm` 注册表树快照和回读验证。任一项失败时，按已成功项逆序恢复；批次成功后写入 `.wbcmb` 清单。
+- `UndoContextMenuChangeBatch` 读取批次清单，按逆序恢复每个备份。恢复前仍比较写入后树哈希，外部修改会阻止自动覆盖。
+- 每次批次应用和撤销向 `%LOCALAPPDATA%\WinButler\logs\audit.jsonl` 追加审计记录；审计写入失败会在验证说明中显式报告。
+- UI 的启用/禁用操作先进入待应用集合；同一条目再次切换会撤回待应用项。应用前显示批次预览，成功后保留会话内撤销栈。HKLM 项继续只读，不进入批次。
+
+### 26.4 边界
+
+- 兼容标记、残留项、默认隐藏项、TrustedInstaller/缺失文件标记、真实菜单预览与条目稳定 ID 关联、条件性慢扩展诊断仍属于阶段 C/D/E，不在本次实现。
+- 批次继续沿用现有当前用户写入白名单和 `.wbcm` 格式；没有开放 HKLM 提权代理。
+- 快照缓存只保存 DTO 和图标文件路径，不保存 COM 接口、`HWND`、`HMENU`、`HICON` 或第三方 DLL 句柄。

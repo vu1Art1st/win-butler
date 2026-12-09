@@ -91,6 +91,70 @@ std::vector<std::wstring> RegistryKey::Subkeys() const {
     return result;
 }
 
+std::vector<RegistryValue> RegistryKey::Values() const {
+    std::vector<RegistryValue> result;
+    if (handle_ == nullptr) {
+        return result;
+    }
+
+    DWORD valueCount = 0;
+    DWORD maxValueNameLength = 0;
+    DWORD maxValueDataSize = 0;
+    LSTATUS status = RegQueryInfoKeyW(
+        handle_,
+        nullptr,
+        nullptr,
+        nullptr,
+        nullptr,
+        nullptr,
+        nullptr,
+        &valueCount,
+        &maxValueNameLength,
+        &maxValueDataSize,
+        nullptr,
+        nullptr);
+    if (status != ERROR_SUCCESS) {
+        return result;
+    }
+
+    result.reserve(valueCount);
+    std::vector<wchar_t> nameBuffer(static_cast<std::size_t>(maxValueNameLength) + 1);
+    for (DWORD index = 0; index < valueCount; ++index) {
+        DWORD nameLength = static_cast<DWORD>(nameBuffer.size());
+        DWORD type = REG_NONE;
+        DWORD dataSize = maxValueDataSize;
+        std::vector<BYTE> data(dataSize);
+        status = RegEnumValueW(
+            handle_,
+            index,
+            nameBuffer.data(),
+            &nameLength,
+            nullptr,
+            &type,
+            data.empty() ? nullptr : data.data(),
+            &dataSize);
+        if (status == ERROR_MORE_DATA) {
+            nameBuffer.resize(nameLength + 1);
+            data.resize(dataSize);
+            status = RegEnumValueW(
+                handle_,
+                index,
+                nameBuffer.data(),
+                &nameLength,
+                nullptr,
+                &type,
+                data.empty() ? nullptr : data.data(),
+                &dataSize);
+        }
+        if (status != ERROR_SUCCESS) {
+            continue;
+        }
+        data.resize(dataSize);
+        result.push_back({std::wstring(nameBuffer.data(), nameLength), type, std::move(data)});
+    }
+    return result;
+}
+
 std::optional<std::wstring> RegistryKey::StringValue(const wchar_t* name) const {
     if (handle_ == nullptr) {
         return std::nullopt;
@@ -155,6 +219,97 @@ bool ValueExists(HKEY root, const std::wstring& path, const wchar_t* name) {
 
 bool KeyExists(HKEY root, const std::wstring& path) {
     return RegistryKey::OpenRead(root, path).valid();
+}
+
+LSTATUS OpenReadStatus(HKEY root, const std::wstring& path) {
+    HKEY handle = nullptr;
+    const LSTATUS status = RegOpenKeyExW(root, path.c_str(), 0, KEY_READ | kRegistryView, &handle);
+    if (handle != nullptr) {
+        RegCloseKey(handle);
+    }
+    return status;
+}
+
+LSTATUS CreateRegistryKey(HKEY root, const std::wstring& path, HKEY* key) {
+    HKEY handle = nullptr;
+    const LSTATUS status = RegCreateKeyExW(
+        root,
+        path.c_str(),
+        0,
+        nullptr,
+        REG_OPTION_NON_VOLATILE,
+        KEY_READ | KEY_WRITE | kRegistryView,
+        nullptr,
+        &handle,
+        nullptr);
+    if (key != nullptr) {
+        *key = handle;
+    } else if (handle != nullptr) {
+        RegCloseKey(handle);
+    }
+    return status;
+}
+
+LSTATUS WriteRegistryValue(
+    HKEY root, const std::wstring& path, const std::wstring& name, DWORD type, const std::vector<BYTE>& data) {
+    HKEY handle = nullptr;
+    LSTATUS status = RegOpenKeyExW(root, path.c_str(), 0, KEY_SET_VALUE | kRegistryView, &handle);
+    if (status != ERROR_SUCCESS) {
+        return status;
+    }
+    status = RegSetValueExW(
+        handle,
+        name.empty() ? nullptr : name.c_str(),
+        0,
+        type,
+        data.empty() ? nullptr : data.data(),
+        static_cast<DWORD>(data.size()));
+    RegCloseKey(handle);
+    return status;
+}
+
+LSTATUS DeleteRegistryValue(HKEY root, const std::wstring& path, const std::wstring& name) {
+    HKEY handle = nullptr;
+    LSTATUS status = RegOpenKeyExW(root, path.c_str(), 0, KEY_SET_VALUE | kRegistryView, &handle);
+    if (status != ERROR_SUCCESS) {
+        return status;
+    }
+    status = RegDeleteValueW(handle, name.empty() ? nullptr : name.c_str());
+    RegCloseKey(handle);
+    return status;
+}
+
+LSTATUS DeleteRegistryTree(HKEY root, const std::wstring& path) {
+    if (path.empty()) {
+        return ERROR_INVALID_PARAMETER;
+    }
+
+    HKEY handle = nullptr;
+    LSTATUS status =
+        RegOpenKeyExW(root, path.c_str(), 0, KEY_READ | KEY_WRITE | DELETE | kRegistryView, &handle);
+    if (status != ERROR_SUCCESS) {
+        return status;
+    }
+    status = RegDeleteTreeW(handle, nullptr);
+    RegCloseKey(handle);
+    if (status != ERROR_SUCCESS) {
+        return status;
+    }
+
+    const std::size_t separator = path.rfind(L'\\');
+    if (separator == std::wstring::npos) {
+        return RegDeleteKeyExW(root, path.c_str(), kRegistryView, 0);
+    }
+    const std::wstring parent = path.substr(0, separator);
+    const std::wstring child = path.substr(separator + 1);
+    HKEY parentHandle = nullptr;
+    status = RegOpenKeyExW(root, parent.c_str(), 0, KEY_WRITE | kRegistryView, &parentHandle);
+    if (status != ERROR_SUCCESS) {
+        return status;
+    }
+    status = RegDeleteKeyExW(parentHandle, child.c_str(), kRegistryView, 0);
+    RegCloseKey(parentHandle);
+    return status;
 }
 
 std::wstring ExpandEnvironment(const std::wstring& value) {

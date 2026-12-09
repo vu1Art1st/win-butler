@@ -15,14 +15,40 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
+if(MSVC)
+    add_compile_options(/utf-8)
+endif()
+
 option(WINBUTLER_BUILD_FIXTURES "Build local test fixtures" OFF)
 option(WINBUTLER_BUILD_UI "Build the EUI-NEO desktop application" ON)
+option(WINBUTLER_TUNE_EUI_TEXT_HINTING "Use FreeType normal hinting for UI text" ON)
 set(WINBUTLER_EUI_NEO_SOURCE_DIR "" CACHE PATH "Use a local EUI-NEO source tree instead of fetching it")
+
+function(winbutler_tune_eui_text_hinting eui_source_dir)
+    if(NOT WINBUTLER_TUNE_EUI_TEXT_HINTING)
+        return()
+    endif()
+    set(text_source "${eui_source_dir}/core/render/text.cpp")
+    if(NOT EXISTS "${text_source}")
+        return()
+    endif()
+    file(READ "${text_source}" text_contents)
+    string(FIND "${text_contents}" "FT_LOAD_TARGET_LIGHT" light_hinting_position)
+    if(light_hinting_position EQUAL -1)
+        return()
+    endif()
+    string(REPLACE "FT_LOAD_TARGET_LIGHT" "FT_LOAD_TARGET_NORMAL" text_contents "${text_contents}")
+    file(WRITE "${text_source}" "${text_contents}")
+    message(STATUS "Applied FreeType normal-hinting compatibility patch to EUI-NEO text renderer")
+endfunction()
 
 add_library(win_butler_shell STATIC
     src/shell/src/catalog.cpp
     src/shell/src/manifest.cpp
+    src/shell/src/menu_preview.cpp
+    src/shell/src/operations.cpp
     src/shell/src/registry.cpp
+    src/shell/src/snapshot_cache.cpp
 )
 
 target_include_directories(win_butler_shell PUBLIC src/shell/include)
@@ -36,9 +62,12 @@ target_compile_options(win_butler_shell PRIVATE /W4 /permissive-)
 target_link_libraries(win_butler_shell PUBLIC
     advapi32
     ole32
+    oleaut32
     shell32
     shlwapi
+    uiautomationcore
     version
+    windowscodecs
 )
 
 add_executable(win_butler_scan src/tools/scan_main.cpp)
@@ -51,6 +80,7 @@ if(WINBUTLER_BUILD_UI)
             message(FATAL_ERROR "WINBUTLER_EUI_NEO_SOURCE_DIR does not contain EUI-NEO CMakeLists.txt")
         endif()
         add_subdirectory("${WINBUTLER_EUI_NEO_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/eui-neo")
+        winbutler_tune_eui_text_hinting("${WINBUTLER_EUI_NEO_SOURCE_DIR}")
     else()
         include(FetchContent)
         FetchContent_Declare(
@@ -60,6 +90,7 @@ if(WINBUTLER_BUILD_UI)
             GIT_SHALLOW TRUE
         )
         FetchContent_MakeAvailable(eui_neo)
+        winbutler_tune_eui_text_hinting("${eui_neo_SOURCE_DIR}")
     endif()
 
     add_executable(win_butler WIN32 src/app/main.cpp)

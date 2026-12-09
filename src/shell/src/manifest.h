@@ -14,6 +14,10 @@ struct ContextMenuVerb {
 struct ContextMenuManifest {
     bool parsed = false;
     bool declaresContextMenus = false;
+    std::wstring identityName;
+    std::wstring displayName;
+    std::wstring publisherDisplayName;
+    std::wstring logo;
     std::vector<std::wstring> clsidValues;
     std::vector<std::wstring> itemTypes;
     std::vector<ContextMenuVerb> verbs;

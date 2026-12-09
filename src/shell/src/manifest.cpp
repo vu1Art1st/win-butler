@@ -108,6 +108,42 @@ std::vector<std::wstring> ExtractAttributes(
     return result;
 }
 
+std::wstring ExtractElementText(const std::wstring& text, const std::wstring& elementName) {
+    const std::wregex pattern(
+        L"<(?:[A-Za-z_][\\w.-]*:)?" + elementName +
+            LR"(\b[^>]*>([^<]*)</(?:[A-Za-z_][\w.-]*:)?)" +
+            elementName + LR"(\s*>)",
+        std::regex_constants::icase | std::regex_constants::optimize);
+    std::wsmatch match;
+    if (!std::regex_search(text, match, pattern) || match.size() < 2) {
+        return {};
+    }
+    return match[1].str();
+}
+
+std::wstring ExtractIdentityName(const std::wstring& text) {
+    const std::wregex identityPattern(
+        LR"(<Identity\b([^>]*)>)",
+        std::regex_constants::icase | std::regex_constants::optimize);
+    std::wsmatch match;
+    if (!std::regex_search(text, match, identityPattern) || match.size() < 2) {
+        return {};
+    }
+    const auto names = ExtractAttributes(match[1].str(), L"Name");
+    return names.empty() ? std::wstring{} : names.front();
+}
+
+std::wstring ExtractAttributeValue(const std::wstring& text, const std::wstring& attributeName) {
+    const std::wregex pattern(
+        attributeName + L"\\s*=\\s*\"([^\"]+)\"",
+        std::regex_constants::icase | std::regex_constants::optimize);
+    std::wsmatch match;
+    if (!std::regex_search(text, match, pattern) || match.size() < 2) {
+        return {};
+    }
+    return match[1].str();
+}
+
 std::vector<ContextMenuVerb> ExtractVerbs(const std::wstring& block) {
     std::vector<ContextMenuVerb> result;
     const std::wregex itemTypePattern(
@@ -150,6 +186,16 @@ ContextMenuManifest ParseContextMenuManifest(const std::wstring& manifestPath) {
     }
 
     result.parsed = true;
+    result.identityName = ExtractIdentityName(text);
+    result.displayName = ExtractElementText(text, L"DisplayName");
+    result.publisherDisplayName = ExtractElementText(text, L"PublisherDisplayName");
+    result.logo = ExtractAttributeValue(text, L"Square44x44Logo");
+    if (result.logo.empty()) {
+        result.logo = ExtractAttributeValue(text, L"Square150x150Logo");
+    }
+    if (result.logo.empty()) {
+        result.logo = ExtractElementText(text, L"Logo");
+    }
     constexpr std::wstring_view marker = L"windows.fileExplorerContextMenus";
     const std::size_t markerPosition = FindInsensitive(text, std::wstring(marker));
     if (markerPosition == std::wstring::npos) {
